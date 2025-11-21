@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="fi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Laivojen reaaliaikainen sijainti</title>
+
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+
+    <style>
+      body {
+        margin: 0;
+        padding: 20px;
+        font-family: Arial, sans-serif;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+
+      h1 {
+        margin-top: 0;
+        margin-bottom: 15px;
+      }
+
+      #map {
+        flex: 1;
+        width: 100%;
+        border: 1px solid #ccc;
+        border-radius: 5px;
+        min-height: 400px;
+      }
+
+      .info-panel {
+        background: white;
+        padding: 15px;
+        margin-bottom: 20px;
+        border-radius: 5px;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+      }
+
+      .train-info {
+        display: flex;
+        gap: 20px;
+        flex-wrap: wrap;
+      }
+
+      .info-item {
+        flex: 1;
+        min-width: 150px;
+      }
+
+      .info-label {
+        font-weight: bold;
+        color: #666;
+      }
+
+      .info-value {
+        font-size: 1.2em;
+        color: #333;
+        margin-top: 5px;
+      }
+
+      .speed {
+        color: #007bff;
+      }
+
+      .train-number {
+        color: #28a745;
+      }
+
+      button {
+        margin-top: 10px;
+        margin-right: 10px;
+        padding: 8px 16px;
+        background: #007bff;
+        color: white;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+
+      button:hover {
+        background: #0056b3;
+      }
+
+      #result {
+        margin-top: 15px;
+        padding: 10px;
+        background: #f8f9fa;
+        border-radius: 5px;
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Laivojen reaaliaikainen sijainti</h1>
+
+    <div class="info-panel">
+      <div class="train-info">
+        <div class="info-item">
+          <div class="info-label">Valittu laiva:</div>
+          <div class="info-value train-number" id="shipId">
+            Kaikki laivat
+          </div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">Nimi:</div>
+          <div class="info-value" id="shipName">-</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">Nopeus:</div>
+          <div class="info-value speed" id="speed">-</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">Sijainti:</div>
+          <div class="info-value" id="coordinates">-</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">Päivitetty:</div>
+          <div class="info-value" id="timestamp">-</div>
+        </div>
+      </div>
+
+      <button onclick="showAllShips()">Näytä kaikki laivat</button>
+      <button onclick="showShipCount()">Näytä laivamäärä</button>
+      <button onclick="showFastestShip()">Näytä nopein laiva</button>
+
+      <div id="result"></div>
+    </div>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <script>
+      // Keskitetään Suomen merialueille
+      const map = L.map("map").setView([64.5, 22.5], 5);
+
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "© OpenStreetMap contributors",
+      }).addTo(map);
+
+      let shipMarkers = [];
+      let selectedShip = null;
+
+      // Ikoni: 🚢
+      function createShipIcon(label, isSelected = false) {
+        const color = isSelected ? "#dc3545" : "#007bff";
+        const size = isSelected ? 35 : 25;
+        const content = isSelected ? "🚢" : label;
+
+        return L.divIcon({
+          className: "ship-marker",
+          html: `
+            <div style="
+                background: ${color};
+                color: white;
+                border-radius: 50%;
+                width: ${size}px;
+                height: ${size}px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-weight: bold;
+                font-size: ${isSelected ? "18px" : "10px"};
+                border: 3px solid white;
+                box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+                cursor: pointer;
+            ">${content}</div>
+          `,
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
+        });
+      }
+
+      function updateSelectedShipInfo(ship) {
+        const lat = ship.coordinates.lat;
+        const lng = ship.coordinates.lon;
+
+        document.getElementById(
+          "shipId"
+        ).textContent = `Laiva MMSI: ${ship.mmsi}`;
+        document.getElementById("shipName").textContent = ship.name;
+        document.getElementById("speed").textContent = ship.speedKmh + " km/h";
+        document.getElementById(
+          "coordinates"
+        ).textContent = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+
+        const timestamp = new Date(ship.timestamp);
+        document.getElementById("timestamp").textContent =
+          timestamp.toLocaleString("fi-FI");
+
+        updateSpeedColor(ship.speedKmh);
+      }
+
+      function clearMarkers() {
+        shipMarkers.forEach((marker) => map.removeLayer(marker));
+        shipMarkers = [];
+      }
+
+      function displayAllShips(ships) {
+        if (selectedShip) return;
+
+        clearMarkers();
+
+        ships.forEach((ship) => {
+          const lat = ship.coordinates.lat;
+          const lng = ship.coordinates.lon;
+
+          const marker = L.marker([lat, lng], {
+            icon: createShipIcon(ship.mmsi, false),
+          }).addTo(map);
+
+          const timestamp = new Date(ship.timestamp);
+          marker.bindPopup(`
+            <strong>${ship.name}</strong><br>
+            MMSI: ${ship.mmsi}<br>
+            Nopeus: ${ship.speedKmh} km/h<br>
+            Päivitetty: ${timestamp.toLocaleTimeString("fi-FI")}
+          `);
+
+          marker.on("click", function () {
+            selectShip(ship);
+          });
+
+          shipMarkers.push(marker);
+        });
+      }
+
+      function selectShip(ship) {
+        selectedShip = ship;
+        const lat = ship.coordinates.lat;
+        const lng = ship.coordinates.lon;
+
+        clearMarkers();
+
+        const marker = L.marker([lat, lng], {
+          icon: createShipIcon(ship.mmsi, true), // 🚢
+        }).addTo(map);
+
+        const timestamp = new Date(ship.timestamp);
+        marker.bindPopup(`
+          <strong>${ship.name}</strong><br>
+          MMSI: ${ship.mmsi}<br>
+          Nopeus: ${ship.speedKmh} km/h<br>
+          Päivitetty: ${timestamp.toLocaleTimeString("fi-FI")}
+        `);
+
+        shipMarkers.push(marker);
+
+        setTimeout(() => {
+          map.invalidateSize();
+          map.setView([lat, lng], 11);
+        }, 50);
+
+        updateSelectedShipInfo(ship);
+      }
+
+      function showAllShips() {
+        selectedShip = null;
+        document.getElementById("shipId").textContent = "Kaikki laivat";
+        document.getElementById("shipName").textContent = "-";
+        document.getElementById("speed").textContent = "-";
+        document.getElementById("coordinates").textContent = "-";
+        document.getElementById("timestamp").textContent = "-";
+        document.getElementById("result").style.display = "none";
+
+        map.setView([64.5, 22.5], 5);
+        fetchAllShips().then(displayAllShips);
+      }
+
+      function fetchAllShips() {
+        return fetch("http://localhost:3000/api/ships").then((response) =>
+          response.json()
+        );
+      }
+
+      function updateSpeedColor(speed) {
+        const speedElement = document.getElementById("speed");
+        if (speed < 10) {
+          speedElement.style.color = "#dc3545"; // hidas
+        } else if (speed < 25) {
+          speedElement.style.color = "#ffc107"; // keskinopea
+        } else {
+          speedElement.style.color = "#28a745"; // nopea
+        }
+      }
+
+      // Laivamäärä
+      function showShipCount() {
+        fetch("http://localhost:3000/api/ships/count")
+          .then((response) => response.json())
+          .then((data) => {
+            const resultDiv = document.getElementById("result");
+            resultDiv.innerHTML = `<h3>Liikkuvia laivoja yhteensä: ${data.count} kpl</h3>`;
+            resultDiv.style.display = "block";
+          })
+          .catch((error) => {
+            console.error("Virhe:", error);
+            alert(
+              "Virhe! Tarkista että laiva-backend on käynnissä ja endpoint /api/ships/count on tehty."
+            );
+          });
+      }
+
+      // Nopein laiva (haetaan /api/ships/fastest, joka palauttaa YHDEN laivan)
+      function showFastestShip() {
+        fetch("http://localhost:3000/api/ships/fastest")
+          .then((response) => response.json())
+          .then((ship) => {
+            const resultDiv = document.getElementById("result");
+            const timestamp = new Date(ship.timestamp);
+
+            resultDiv.innerHTML = `
+              <h3>Nopein laiva:</h3>
+              <p><strong>${ship.name}</strong> (MMSI: ${ship.mmsi})</p>
+              <p>Nopeus: ${ship.speedKmh} km/h</p>
+              <p>Päivitetty: ${timestamp.toLocaleString("fi-FI")}</p>
+            `;
+            resultDiv.style.display = "block";
+
+            // Valitse samalla laiva kartalta (näytä 🚢)
+            selectShip(ship);
+          })
+          .catch((error) => {
+            console.error("Virhe:", error);
+            alert(
+              "Virhe! Tarkista että laiva-backend on käynnissä ja endpoint /api/ships/fastest on tehty."
+            );
+          });
+      }
+
+      // Käynnistä sovellus – hae kaikki laivat
+      fetchAllShips().then((ships) => {
+        if (ships.length > 0) {
+          displayAllShips(ships);
+          console.log(`Ladattu ${ships.length} laivaa kartalle`);
+        } else {
+          console.warn("Ei laivoja saatavilla.");
+        }
+      });
+
+      // Päivitä laivojen sijainteja 30 sekunnin välein
+      setInterval(() => {
+        if (!selectedShip) {
+          fetchAllShips().then(displayAllShips);
+        }
+      }, 30000);
+    </script>
+  </body>
+</html>
